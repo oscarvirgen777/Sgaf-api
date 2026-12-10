@@ -1,0 +1,286 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==============================
+// ENUMERACIONES
+// ==============================
+
+enum Role {
+  ADMIN
+  RECEPTIONIST
+  TEACHER
+  STUDENT
+}
+
+enum UserStatus {
+  PENDING_APPROVAL
+  ACTIVE
+  SUSPENDED_FOR_DEBT
+  SUSPENDED_ADMINISTRATIVE
+  INACTIVE
+}
+
+enum WeekDay {
+  MONDAY
+  TUESDAY
+  WEDNESDAY
+  THURSDAY
+  FRIDAY
+  SATURDAY
+  SUNDAY
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  CANCELLED
+}
+
+enum ObligationCategory {
+  ENROLLMENT
+  MONTHLY
+  OTHER
+}
+
+enum ObligationStatus {
+  PENDING
+  PAID
+  OVERDUE
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  ONLINE
+}
+
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// ==============================
+// USUARIOS Y PERFILES
+// ==============================
+
+model User {
+  id                             String     @id @default(cuid())
+  email                          String     @unique
+  passwordHash                   String
+  firstName                      String
+  lastName                       String
+  phone                          String?
+  administrativeSuspensionReason String?
+  role                           Role
+  status                         UserStatus @default(PENDING_APPROVAL)
+  createdAt                      DateTime   @default(now())
+  updatedAt                      DateTime   @updatedAt
+
+  student          Student?
+  teacher          Teacher?
+  paymentsVerified Payment[] @relation("PaymentVerifier")
+
+  @@index([role])
+  @@index([status])
+}
+
+model Tutor {
+  id        String   @id @default(cuid())
+  firstName String
+  lastName  String
+  email     String?
+  phone     String
+  createdAt DateTime @default(now())
+
+  students Student[]
+}
+
+model Student {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  tutorId        String
+  enrollmentCode String   @unique
+  createdAt      DateTime @default(now())
+
+  user        User         @relation(fields: [userId], references: [id])
+  tutor       Tutor        @relation(fields: [tutorId], references: [id])
+  enrollments Enrollment[]
+  obligations Obligation[]
+  submissions Submission[]
+}
+
+model Teacher {
+  id        String   @id @default(cuid())
+  userId    String   @unique
+  specialty String
+  hireDate  DateTime @db.Date
+  createdAt DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id])
+  groups Group[]
+}
+
+// ==============================
+// ESTRUCTURA ACADÉMICA
+// ==============================
+
+model AcademicPeriod {
+  id         String   @id @default(cuid())
+  name       String
+  startDate  DateTime @db.Date
+  endDate    DateTime @db.Date
+  maxCredits Int
+  createdAt  DateTime @default(now())
+
+  groups Group[]
+
+  @@index([startDate, endDate])
+}
+
+model Subject {
+  id             String   @id @default(cuid())
+  code           String   @unique
+  name           String
+  description    String?
+  credits        Int
+  enrollmentCost Decimal  @db.Decimal(10, 2)
+  monthlyCost    Decimal  @db.Decimal(10, 2)
+  createdAt      DateTime @default(now())
+
+  groups Group[]
+}
+
+model Group {
+  id               String   @id @default(cuid())
+  name             String
+  capacity         Int
+  subjectId        String
+  teacherId        String
+  academicPeriodId String
+  createdAt        DateTime @default(now())
+
+  subject        Subject        @relation(fields: [subjectId], references: [id])
+  teacher        Teacher        @relation(fields: [teacherId], references: [id])
+  academicPeriod AcademicPeriod @relation(fields: [academicPeriodId], references: [id])
+  schedules      Schedule[]
+  enrollments    Enrollment[]
+  assignments    Assignment[]
+
+  @@index([subjectId, academicPeriodId])
+  @@index([teacherId])
+}
+
+model Schedule {
+  id        String  @id @default(cuid())
+  groupId   String
+  day       WeekDay
+  startTime String
+  endTime   String
+
+  group Group @relation(fields: [groupId], references: [id])
+
+  @@index([groupId, day])
+}
+
+// ==============================
+// INSCRIPCIONES
+// ==============================
+
+model Enrollment {
+  id        String           @id @default(cuid())
+  studentId String
+  groupId   String
+  status    EnrollmentStatus @default(ACTIVE)
+  createdAt DateTime         @default(now())
+
+  student     Student      @relation(fields: [studentId], references: [id])
+  group       Group        @relation(fields: [groupId], references: [id])
+  obligations Obligation[]
+
+  @@unique([studentId, groupId])
+  @@index([groupId, status])
+}
+
+// ==============================
+// PLATAFORMA DE APRENDIZAJE
+// ==============================
+
+model Assignment {
+  id           String   @id @default(cuid())
+  groupId      String
+  title        String
+  instructions String
+  dueDate      DateTime
+  createdAt    DateTime @default(now())
+
+  group       Group        @relation(fields: [groupId], references: [id])
+  submissions Submission[]
+
+  @@index([groupId, dueDate])
+}
+
+model Submission {
+  id           String   @id @default(cuid())
+  assignmentId String
+  studentId    String
+  content      String?
+  fileUrl      String?
+  grade        Decimal? @db.Decimal(5, 2)
+  submittedAt  DateTime @default(now())
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id])
+  student    Student    @relation(fields: [studentId], references: [id])
+
+  @@unique([assignmentId, studentId])
+  @@index([studentId])
+}
+
+// ==============================
+// FINANZAS
+// ==============================
+
+model Obligation {
+  id            String             @id @default(cuid())
+  studentId     String
+  enrollmentId  String?
+  category      ObligationCategory
+  description   String
+  amount        Decimal            @db.Decimal(10, 2)
+  dueDate       DateTime           @db.Date
+  billingPeriod String?            @db.VarChar(7)
+  status        ObligationStatus   @default(PENDING)
+  createdAt     DateTime           @default(now())
+
+  student    Student     @relation(fields: [studentId], references: [id])
+  enrollment Enrollment? @relation(fields: [enrollmentId], references: [id])
+  payments   Payment[]
+
+  @@unique([enrollmentId, billingPeriod])
+  @@index([studentId, status])
+  @@index([dueDate, status])
+  @@index([enrollmentId, billingPeriod])
+}
+
+model Payment {
+  id           String        @id @default(cuid())
+  obligationId String
+  amount       Decimal       @db.Decimal(10, 2)
+  method       PaymentMethod
+  status       PaymentStatus @default(PENDING)
+  reference    String?
+  verifiedById String?
+  verifiedAt   DateTime?
+  createdAt    DateTime      @default(now())
+
+  obligation Obligation @relation(fields: [obligationId], references: [id])
+  verifiedBy User?      @relation("PaymentVerifier", fields: [verifiedById], references: [id])
+
+  @@index([obligationId, status])
+  @@index([verifiedById])
+}
