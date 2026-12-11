@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   HttpCode,
+  Logger,
   Post,
 } from '@nestjs/common';
 
@@ -18,6 +19,8 @@ import { MockPayWebhookDto } from './dto/mockpay-webhook.dto';
 @ApiTags('Webhooks')
 @Controller('webhooks')
 export class WebhooksController {
+  private readonly logger = new Logger(WebhooksController.name);
+
   constructor(
     private readonly paymentsService: PaymentsService,
   ) {}
@@ -44,6 +47,27 @@ export class WebhooksController {
   async receiveMockPayWebhook(
     @Body() payload: MockPayWebhookDto,
   ) {
-    return this.paymentsService.processMockPayWebhook(payload);
+    this.logger.log(
+      `Notificación recibida: event=${payload.event}, status=${payload.status}`,
+    );
+
+    try {
+      const result =
+        await this.paymentsService.processMockPayWebhook(payload);
+
+      this.logger.log(
+        `Notificación procesada correctamente: event=${payload.event}`,
+      );
+
+      return result;
+    } catch (error) {
+      this.logger.error(
+        `Error procesando notificación: ${
+          error instanceof Error ? error.message : 'Error desconocido'
+        }`,
+      );
+
+      throw error;
+    }
   }
 }
