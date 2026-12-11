@@ -1,5 +1,4 @@
-
-import {
+﻿import {
   IsIn,
   IsISO8601,
   IsNumber,
@@ -39,6 +38,26 @@ export class MockPayWebhookDto {
   @ValidateNested()
   @Type(() => MockPayMetadataDto)
   metadata: MockPayMetadataDto;
+
+  @IsOptional()
+  @IsString()
+  card_brand?: string;
+
+  @IsOptional()
+  @IsString()
+  last4?: string;
+
+  @IsOptional()
+  @IsString()
+  customer_phone?: string;
+
+  @IsOptional()
+  @IsString()
+  customer_address?: string;
+
+  @IsOptional()
+  @IsString()
+  customer_zip?: string;
 
   @IsISO8601()
   created_at: string;
