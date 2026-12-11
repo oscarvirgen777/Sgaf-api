@@ -1,5 +1,4 @@
-﻿
-import {
+﻿import {
   ValidationPipe,
   BadRequestException,
   Logger,
@@ -33,7 +32,7 @@ async function bootstrap() {
     },
   );
 
-  // ValidaciÃ³n global con diagnÃ³stico seguro.
+  // Validación global con diagnóstico seguro.
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -55,17 +54,18 @@ async function bootstrap() {
 
         return new BadRequestException({
           statusCode: 400,
-          message: 'Error de validaciÃ³n en la solicitud.',
+          message: 'Error de validación en la solicitud.',
           error: 'Bad Request',
         });
       },
     }),
   );
 
+  // Configuración de Swagger.
   const swaggerConfig = new DocumentBuilder()
     .setTitle('SGAF API')
     .setDescription(
-      'API del Sistema de GestiÃ³n AcadÃ©mica y Financiera.',
+      'API del Sistema de Gestión Académica y Financiera.',
     )
     .setVersion('1.0')
     .addBearerAuth()
@@ -81,11 +81,10 @@ async function bootstrap() {
   const port = Number(configService.get('PORT') ?? 3000);
 
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('La variable PORT no tiene un valor vÃ¡lido.');
+    throw new Error('La variable PORT no tiene un valor válido.');
   }
 
   await app.listen(port);
 }
 
 bootstrap();
-
