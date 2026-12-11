@@ -526,6 +526,20 @@ export class PaymentsService {
         student &&
         student.obligations.length === 0
       ) {
+        // Activar automáticamente si pagó su inscripción.
+        if (payment.obligation.category === 'ENROLLMENT') {
+          await tx.user.updateMany({
+            where: {
+              id: student.userId,
+              status: 'PENDING_APPROVAL',
+            },
+            data: {
+              status: 'ACTIVE',
+            },
+          });
+        }
+
+        // Reactivar cuentas suspendidas por adeudos.
         await tx.user.updateMany({
           where: {
             id: student.userId,
@@ -536,7 +550,6 @@ export class PaymentsService {
           },
         });
       }
-
       return {
         message:
           'Pago aprobado y obligación liquidada correctamente.',
