@@ -68,6 +68,42 @@ export class PaymentsController {
     );
   }
 
+  // Reconciliar un pago en línea directamente con MockPay.
+  @Post(':id/reconcile-mockpay')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('ADMIN')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Reconciliar un pago de MockPay',
+    description:
+      'Consulta la transacción directamente con MockPay, verifica sus datos y actualiza el pago pendiente. Exclusivo para administradores.',
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Resultado de la reconciliación.',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Autenticación requerida.',
+  })
+  @ApiResponse({
+    status: 403,
+    description: 'Solo los administradores pueden reconciliar pagos.',
+  })
+  @ApiResponse({
+    status: 404,
+    description: 'Pago no encontrado.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'La transacción no coincide o el pago ya fue procesado.',
+  })
+  reconcileMockPayPayment(
+    @Param('id') id: string,
+  ) {
+    return this.paymentsService.reconcileMockPayPayment(id);
+  }
+
   // Registrar pago manual.
   @Post('manual')
   @UseGuards(JwtAuthGuard, RolesGuard)

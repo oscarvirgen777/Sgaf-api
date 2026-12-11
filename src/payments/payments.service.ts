@@ -234,8 +234,8 @@ export class PaymentsService {
     }
   }
 
-  // Procesar y verificar notificaciones de MockPay.
-  async processMockPayWebhook(dto: MockPayWebhookDto) {
+  // Reconciliar un pago existente directamente con MockPay.
+  async reconcileMockPayPayment(paymentId: string) {
     const apiUrl =
       this.configService.get<string>('MOCKPAY_API_URL') ??
       'https://api-mock-payment.funvaltech.cloud';
@@ -253,23 +253,46 @@ export class PaymentsService {
       );
     }
 
-    if (
-      !dto.id ||
-      !dto.metadata?.order_id ||
-      !['SUCCEEDED', 'FAILED'].includes(dto.status)
-    ) {
-      throw new BadRequestException(
-        'La notificación de MockPay tiene datos incompletos o inválidos.',
+    const payment = await this.prisma.payment.findUnique({
+      where: { id: paymentId },
+      select: {
+        id: true,
+        amount: true,
+        method: true,
+        status: true,
+        reference: true,
+      },
+    });
+
+    if (!payment) {
+      throw new NotFoundException(
+        'No se encontró el pago indicado en SGAF.',
       );
     }
 
-    // Consultar la transacción directamente con MockPay.
-    // No confiamos exclusivamente en el contenido del webhook.
+    if (payment.method !== 'ONLINE' || !payment.reference) {
+      throw new ConflictException(
+        'El pago no corresponde a una transacción de MockPay.',
+      );
+    }
+
+    if (payment.status !== 'PENDING') {
+      return {
+        message:
+          'El pago ya no está pendiente de reconciliación.',
+        duplicate: true,
+        payment: {
+          id: payment.id,
+          status: payment.status,
+        },
+      };
+    }
+
     let providerPayment: MockPayTransactionResponse;
 
     try {
       const response = await fetch(
-        `${apiUrl.replace(/\/+$/, '')}/api/v1/payments/${encodeURIComponent(dto.id)}`,
+        `${apiUrl.replace(/\/+$/, '')}/api/v1/payments/${encodeURIComponent(payment.reference)}`,
         {
           method: 'GET',
           headers: {
@@ -287,59 +310,64 @@ export class PaymentsService {
         (await response.json()) as MockPayTransactionResponse;
     } catch {
       throw new ServiceUnavailableException(
-        'No fue posible verificar la transacción con MockPay.',
+        'No fue posible consultar la transacción con MockPay.',
       );
     }
 
-    // Verificar que la respuesta corresponde a la notificación.
+    // Verificar que la transacción pertenece a este comercio y pago.
     if (
-      providerPayment.id !== dto.id ||
-      providerPayment.status !== dto.status ||
+      providerPayment.id !== payment.reference ||
       providerPayment.merchantPublicKey !== publicKey ||
-      providerPayment.metadata?.order_id !== dto.metadata.order_id ||
-providerPayment.currency !== currency ||
-dto.currency !== providerPayment.currency ||
-Number(providerPayment.amount) !== Number(dto.amount)
+      providerPayment.metadata?.order_id !== payment.id ||
+      providerPayment.currency !== currency ||
+      Number(providerPayment.amount) !== Number(payment.amount)
     ) {
-      throw new BadRequestException(
-        'Los datos de la transacción no coinciden con MockPay.',
+      throw new ConflictException(
+        'La transacción de MockPay no coincide con el pago registrado en SGAF.',
       );
+    }
+
+    if (providerPayment.status === 'PENDING') {
+      return {
+        message: 'MockPay todavía reporta el pago como pendiente.',
+        payment: {
+          id: payment.id,
+          status: 'PENDING',
+        },
+      };
     }
 
     if (
-      dto.event !== 'payment.succeeded' &&
-      dto.event !== 'payment.failed'
+      providerPayment.status !== 'SUCCEEDED' &&
+      providerPayment.status !== 'FAILED'
     ) {
-      throw new BadRequestException(
-        'Evento de MockPay no reconocido.',
+      throw new ConflictException(
+        'MockPay devolvió un estado de transacción no reconocido.',
       );
     }
 
-    if (
-      (dto.event === 'payment.succeeded' &&
-        dto.status !== 'SUCCEEDED') ||
-      (dto.event === 'payment.failed' &&
-        dto.status !== 'FAILED')
-    ) {
-      throw new BadRequestException(
-        'El evento y el estado de la transacción no coinciden.',
-      );
-    }
+    return this.applyVerifiedMockPayPayment(
+      payment.id,
+      providerPayment.id,
+      providerPayment.status,
+      currency,
+    );
+  }
 
-    const paymentId = dto.metadata.order_id;
-
-    // Localizar el pago de SGAF.
+  // Aplicar únicamente resultados previamente verificados con MockPay.
+  private async applyVerifiedMockPayPayment(
+    paymentId: string,
+    transactionId: string,
+    providerStatus: 'SUCCEEDED' | 'FAILED',
+    currency: string,
+  ) {
     const initialPayment =
       await this.prisma.payment.findUnique({
-        where: {
-          id: paymentId,
-        },
+        where: { id: paymentId },
         select: {
           id: true,
           obligationId: true,
-          amount: true,
           method: true,
-          status: true,
           reference: true,
         },
       });
@@ -350,18 +378,15 @@ Number(providerPayment.amount) !== Number(dto.amount)
       );
     }
 
-    // Validar que el pago corresponde a esta transacción.
     if (
       initialPayment.method !== 'ONLINE' ||
-      initialPayment.reference !== dto.id ||
-      Number(initialPayment.amount) !== Number(providerPayment.amount)
+      initialPayment.reference !== transactionId
     ) {
-      throw new BadRequestException(
-        'La transacción no coincide con el pago registrado en SGAF.',
+      throw new ConflictException(
+        'El pago no corresponde a la transacción de MockPay.',
       );
     }
 
-    // Bloquear la obligación para evitar procesamiento concurrente.
     return this.prisma.$transaction(async (tx) => {
       await this.lockObligation(
         tx,
@@ -369,12 +394,8 @@ Number(providerPayment.amount) !== Number(dto.amount)
       );
 
       const payment = await tx.payment.findUnique({
-        where: {
-          id: paymentId,
-        },
-        include: {
-          obligation: true,
-        },
+        where: { id: paymentId },
+        include: { obligation: true },
       });
 
       if (!payment) {
@@ -383,10 +404,10 @@ Number(providerPayment.amount) !== Number(dto.amount)
         );
       }
 
-      // Los webhooks pueden llegar más de una vez.
+      // Evitar procesar dos veces el mismo pago.
       if (payment.status !== 'PENDING') {
         return {
-          message: 'La notificación ya había sido procesada.',
+          message: 'El pago ya había sido procesado.',
           duplicate: true,
           payment: {
             id: payment.id,
@@ -397,24 +418,31 @@ Number(providerPayment.amount) !== Number(dto.amount)
 
       if (
         payment.method !== 'ONLINE' ||
-        payment.reference !== dto.id
+        payment.reference !== transactionId
       ) {
         throw new ConflictException(
           'El pago no corresponde a la transacción de MockPay.',
         );
       }
 
-      if (dto.status === 'FAILED') {
-        await tx.payment.updateMany({
+      if (providerStatus === 'FAILED') {
+        const rejected = await tx.payment.updateMany({
           where: {
             id: payment.id,
             status: 'PENDING',
             method: 'ONLINE',
+            reference: transactionId,
           },
           data: {
             status: 'REJECTED',
           },
         });
+
+        if (rejected.count !== 1) {
+          throw new ConflictException(
+            'No fue posible rechazar el pago.',
+          );
+        }
 
         return {
           message: 'MockPay reportó que el pago fue rechazado.',
@@ -442,7 +470,7 @@ Number(providerPayment.amount) !== Number(dto.amount)
             id: payment.id,
             status: 'PENDING',
             method: 'ONLINE',
-            reference: dto.id,
+            reference: transactionId,
           },
           data: {
             status: 'APPROVED',
@@ -526,6 +554,106 @@ Number(providerPayment.amount) !== Number(dto.amount)
         },
       };
     });
+  }
+
+  // Procesar y verificar notificaciones de MockPay.
+  async processMockPayWebhook(dto: MockPayWebhookDto) {
+    const apiUrl =
+      this.configService.get<string>('MOCKPAY_API_URL') ??
+      'https://api-mock-payment.funvaltech.cloud';
+
+    const publicKey =
+      this.configService.get<string>('MOCKPAY_PUBLIC_KEY');
+
+    const currency =
+      this.configService.get<string>('MOCKPAY_CURRENCY') ??
+      'MXN';
+
+    if (!publicKey) {
+      throw new InternalServerErrorException(
+        'La clave pública de MockPay no está configurada.',
+      );
+    }
+
+    if (
+      !dto.id ||
+      !dto.metadata?.order_id ||
+      !['SUCCEEDED', 'FAILED'].includes(dto.status)
+    ) {
+      throw new BadRequestException(
+        'La notificación de MockPay tiene datos incompletos o inválidos.',
+      );
+    }
+
+    // Consultar la transacción directamente con MockPay.
+    let providerPayment: MockPayTransactionResponse;
+
+    try {
+      const response = await fetch(
+        `${apiUrl.replace(/\/+$/, '')}/api/v1/payments/${encodeURIComponent(dto.id)}`,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(15000),
+        },
+      );
+
+      if (!response.ok) {
+        throw new Error('No fue posible consultar la transacción.');
+      }
+
+      providerPayment =
+        (await response.json()) as MockPayTransactionResponse;
+    } catch {
+      throw new ServiceUnavailableException(
+        'No fue posible verificar la transacción con MockPay.',
+      );
+    }
+
+    // Verificar que la respuesta corresponde a la notificación.
+    if (
+      providerPayment.id !== dto.id ||
+      providerPayment.status !== dto.status ||
+      providerPayment.merchantPublicKey !== publicKey ||
+      providerPayment.metadata?.order_id !== dto.metadata.order_id ||
+      providerPayment.currency !== currency ||
+      dto.currency !== providerPayment.currency ||
+      Number(providerPayment.amount) !== Number(dto.amount)
+    ) {
+      throw new BadRequestException(
+        'Los datos de la transacción no coinciden con MockPay.',
+      );
+    }
+
+    if (
+      dto.event !== 'payment.succeeded' &&
+      dto.event !== 'payment.failed'
+    ) {
+      throw new BadRequestException(
+        'Evento de MockPay no reconocido.',
+      );
+    }
+
+    if (
+      (dto.event === 'payment.succeeded' &&
+        dto.status !== 'SUCCEEDED') ||
+      (dto.event === 'payment.failed' &&
+        dto.status !== 'FAILED')
+    ) {
+      throw new BadRequestException(
+        'El evento y el estado de la transacción no coinciden.',
+      );
+    }
+
+    return this.applyVerifiedMockPayPayment(
+  dto.metadata.order_id,
+  dto.id,
+  dto.status as 'SUCCEEDED' | 'FAILED',
+  currency,
+);
+
   }
 
   // Registro de pagos manuales en efectivo o transferencia.
