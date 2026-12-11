@@ -3,12 +3,29 @@ import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import { getMetadataStorage } from 'class-validator';
 import type { Request, Response, NextFunction } from 'express';
 
 import { AppModule } from './app.module';
+import { MockPayWebhookDto } from './payments/dto/mockpay-webhook.dto';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  // Diagnóstico: propiedades que class-validator reconoce en producción.
+  const webhookMetadata =
+    getMetadataStorage().getTargetValidationMetadatas(
+      MockPayWebhookDto,
+      '',
+      false,
+      false,
+      undefined,
+    );
+
+  console.log(
+    '[WEBHOOK DTO METADATA]',
+    [...new Set(webhookMetadata.map((item) => item.propertyName))],
+  );
 
   const configService = app.get(ConfigService);
 
@@ -21,9 +38,7 @@ async function bootstrap() {
         );
 
         res.on('finish', () => {
-          console.log(
-            `[WEBHOOK RESPONSE] status=${res.statusCode}`,
-          );
+          console.log(`[WEBHOOK RESPONSE] status=${res.statusCode}`);
         });
       }
 
