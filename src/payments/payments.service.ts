@@ -1,4 +1,3 @@
-
 import {
   BadRequestException,
   ConflictException,
@@ -56,6 +55,65 @@ export class PaymentsService {
     `;
   }
 
+  // Activa o reactiva al usuario del estudiante si cumple las condiciones.
+  private async activateStudentIfEligible(
+    tx: Prisma.TransactionClient,
+    studentId: string,
+    obligationCategory: 'ENROLLMENT' | 'MONTHLY' | 'OTHER',
+  ): Promise<'ACTIVE' | null> {
+    const student = await tx.student.findUnique({
+      where: {
+        id: studentId,
+      },
+      select: {
+        userId: true,
+        user: {
+          select: {
+            status: true,
+          },
+        },
+        obligations: {
+          where: {
+            status: 'OVERDUE',
+          },
+          select: {
+            id: true,
+          },
+        },
+      },
+    });
+
+    if (!student || student.obligations.length > 0) {
+      return null;
+    }
+
+    const shouldActivateFromEnrollment =
+      obligationCategory === 'ENROLLMENT' &&
+      student.user.status === 'PENDING_APPROVAL';
+
+    const shouldReactivateFromDebt =
+      student.user.status === 'SUSPENDED_FOR_DEBT';
+
+    if (
+      !shouldActivateFromEnrollment &&
+      !shouldReactivateFromDebt
+    ) {
+      return null;
+    }
+
+    const updated = await tx.user.updateMany({
+      where: {
+        id: student.userId,
+        status: student.user.status,
+      },
+      data: {
+        status: 'ACTIVE',
+      },
+    });
+
+    return updated.count === 1 ? 'ACTIVE' : null;
+  }
+
   // Crear checkout de inscripción mediante MockPay.
   async createMockPayCheckout(obligationId: string) {
     const apiUrl =
@@ -75,7 +133,6 @@ export class PaymentsService {
       );
     }
 
-    // Crear primero el pago pendiente en nuestra base de datos.
     const payment = await this.prisma.$transaction(
       async (tx) => {
         const initialObligation =
@@ -151,7 +208,6 @@ export class PaymentsService {
       },
     );
 
-    // Solicitar la transacción a MockPay.
     try {
       const response = await fetch(
         `${apiUrl.replace(/\/+$/, '')}/api/v1/payments`,
@@ -303,7 +359,9 @@ export class PaymentsService {
       );
 
       if (!response.ok) {
-        throw new Error('No fue posible consultar la transacción.');
+        throw new Error(
+          'No fue posible consultar la transacción.',
+        );
       }
 
       providerPayment =
@@ -314,7 +372,6 @@ export class PaymentsService {
       );
     }
 
-    // Verificar que la transacción pertenece a este comercio y pago.
     if (
       providerPayment.id !== payment.reference ||
       providerPayment.merchantPublicKey !== publicKey ||
@@ -329,7 +386,8 @@ export class PaymentsService {
 
     if (providerPayment.status === 'PENDING') {
       return {
-        message: 'MockPay todavía reporta el pago como pendiente.',
+        message:
+          'MockPay todavía reporta el pago como pendiente.',
         payment: {
           id: payment.id,
           status: 'PENDING',
@@ -404,7 +462,6 @@ export class PaymentsService {
         );
       }
 
-      // Evitar procesar dos veces el mismo pago.
       if (payment.status !== 'PENDING') {
         return {
           message: 'El pago ya había sido procesado.',
@@ -445,7 +502,8 @@ export class PaymentsService {
         }
 
         return {
-          message: 'MockPay reportó que el pago fue rechazado.',
+          message:
+            'MockPay reportó que el pago fue rechazado.',
           payment: {
             id: payment.id,
             status: 'REJECTED',
@@ -463,7 +521,6 @@ export class PaymentsService {
         );
       }
 
-      // Aprobar el pago.
       const updatedPayment =
         await tx.payment.updateMany({
           where: {
@@ -484,7 +541,6 @@ export class PaymentsService {
         );
       }
 
-      // Liquidar la obligación.
       const updatedObligation =
         await tx.obligation.updateMany({
           where: {
@@ -504,52 +560,13 @@ export class PaymentsService {
         );
       }
 
-      // Reactivar al estudiante si ya no tiene deudas vencidas.
-      const student = await tx.student.findUnique({
-        where: {
-          id: payment.obligation.studentId,
-        },
-        select: {
-          userId: true,
-          obligations: {
-            where: {
-              status: 'OVERDUE',
-            },
-            select: {
-              id: true,
-            },
-          },
-        },
-      });
+      const studentStatus =
+        await this.activateStudentIfEligible(
+          tx,
+          payment.obligation.studentId,
+          payment.obligation.category,
+        );
 
-      if (
-        student &&
-        student.obligations.length === 0
-      ) {
-        // Activar automáticamente si pagó su inscripción.
-        if (payment.obligation.category === 'ENROLLMENT') {
-          await tx.user.updateMany({
-            where: {
-              id: student.userId,
-              status: 'PENDING_APPROVAL',
-            },
-            data: {
-              status: 'ACTIVE',
-            },
-          });
-        }
-
-        // Reactivar cuentas suspendidas por adeudos.
-        await tx.user.updateMany({
-          where: {
-            id: student.userId,
-            status: 'SUSPENDED_FOR_DEBT',
-          },
-          data: {
-            status: 'ACTIVE',
-          },
-        });
-      }
       return {
         message:
           'Pago aprobado y obligación liquidada correctamente.',
@@ -564,6 +581,10 @@ export class PaymentsService {
         obligation: {
           id: payment.obligationId,
           status: 'PAID',
+        },
+        student: {
+          id: payment.obligation.studentId,
+          ...(studentStatus ? { status: studentStatus } : {}),
         },
       };
     });
@@ -598,7 +619,6 @@ export class PaymentsService {
       );
     }
 
-    // Consultar la transacción directamente con MockPay.
     let providerPayment: MockPayTransactionResponse;
 
     try {
@@ -614,7 +634,9 @@ export class PaymentsService {
       );
 
       if (!response.ok) {
-        throw new Error('No fue posible consultar la transacción.');
+        throw new Error(
+          'No fue posible consultar la transacción.',
+        );
       }
 
       providerPayment =
@@ -625,12 +647,12 @@ export class PaymentsService {
       );
     }
 
-    // Verificar que la respuesta corresponde a la notificación.
     if (
       providerPayment.id !== dto.id ||
       providerPayment.status !== dto.status ||
       providerPayment.merchantPublicKey !== publicKey ||
-      providerPayment.metadata?.order_id !== dto.metadata.order_id ||
+      providerPayment.metadata?.order_id !==
+        dto.metadata.order_id ||
       providerPayment.currency !== currency ||
       dto.currency !== providerPayment.currency ||
       Number(providerPayment.amount) !== Number(dto.amount)
@@ -661,12 +683,11 @@ export class PaymentsService {
     }
 
     return this.applyVerifiedMockPayPayment(
-  dto.metadata.order_id,
-  dto.id,
-  dto.status as 'SUCCEEDED' | 'FAILED',
-  currency,
-);
-
+      dto.metadata.order_id,
+      dto.id,
+      dto.status as 'SUCCEEDED' | 'FAILED',
+      currency,
+    );
   }
 
   // Registro de pagos manuales en efectivo o transferencia.
@@ -853,6 +874,8 @@ export class PaymentsService {
         );
       }
 
+      let studentStatus: 'ACTIVE' | null = null;
+
       if (dto.status === 'APPROVED') {
         const updatedObligation =
           await tx.obligation.updateMany({
@@ -873,38 +896,12 @@ export class PaymentsService {
           );
         }
 
-        const student =
-          await tx.student.findUnique({
-            where: {
-              id: payment.obligation.studentId,
-            },
-            select: {
-              userId: true,
-              obligations: {
-                where: {
-                  status: 'OVERDUE',
-                },
-                select: {
-                  id: true,
-                },
-              },
-            },
-          });
-
-        if (
-          student &&
-          student.obligations.length === 0
-        ) {
-          await tx.user.updateMany({
-            where: {
-              id: student.userId,
-              status: 'SUSPENDED_FOR_DEBT',
-            },
-            data: {
-              status: 'ACTIVE',
-            },
-          });
-        }
+        studentStatus =
+          await this.activateStudentIfEligible(
+            tx,
+            payment.obligation.studentId,
+            payment.obligation.category,
+          );
       }
 
       const result =
@@ -953,6 +950,10 @@ export class PaymentsService {
           ...result,
           amount: Number(result.amount),
           currency: 'MXN',
+        },
+        student: {
+          id: payment.obligation.studentId,
+          ...(studentStatus ? { status: studentStatus } : {}),
         },
       };
     });
