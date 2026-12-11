@@ -641,11 +641,18 @@ export class PaymentsService {
 
       providerPayment =
         (await response.json()) as MockPayTransactionResponse;
-    } catch {
-      throw new ServiceUnavailableException(
-        'No fue posible verificar la transacción con MockPay.',
-      );
-    }
+    } catch (error) {
+  const detail =
+    error instanceof Error ? error.message : String(error);
+
+  console.error(
+    `[MockPay] Error verificando transacción: ${detail}`,
+  );
+
+  throw new ServiceUnavailableException(
+    'No fue posible verificar la transacción con MockPay.',
+  );
+}
 
     if (
       providerPayment.id !== dto.id ||
