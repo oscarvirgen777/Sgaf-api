@@ -1,6 +1,7 @@
 
 import {
   IsIn,
+  IsISO8601,
   IsNumber,
   IsObject,
   IsOptional,
@@ -38,4 +39,7 @@ export class MockPayWebhookDto {
   @ValidateNested()
   @Type(() => MockPayMetadataDto)
   metadata: MockPayMetadataDto;
+
+  @IsISO8601()
+  created_at: string;
 }
