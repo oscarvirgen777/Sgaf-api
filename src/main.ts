@@ -3,6 +3,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+import type { Request, Response, NextFunction } from 'express';
 
 import { AppModule } from './app.module';
 
@@ -11,6 +12,26 @@ async function bootstrap() {
 
   const configService = app.get(ConfigService);
 
+  // Registrar las peticiones al webhook antes de la validación global.
+  app.use(
+    (req: Request, res: Response, next: NextFunction) => {
+      if (req.path === '/webhooks/mockpay') {
+        console.log(
+          `[WEBHOOK INBOUND] method=${req.method} path=${req.path}`,
+        );
+
+        res.on('finish', () => {
+          console.log(
+            `[WEBHOOK RESPONSE] status=${res.statusCode}`,
+          );
+        });
+      }
+
+      next();
+    },
+  );
+
+  // Validación global de DTOs.
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
