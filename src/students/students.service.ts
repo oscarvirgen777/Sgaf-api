@@ -10,6 +10,7 @@ import { randomBytes } from 'crypto';
 import { Prisma } from '../generated/prisma/client';
 
 import { PrismaService } from '../prisma/prisma.service';
+import { AuthService } from '../auth/auth.service';
 import { RegisterStudentDto } from './dto/register-student.dto';
 import { QueryStudentsDto } from './dto/query-students.dto';
 
@@ -17,6 +18,7 @@ import { QueryStudentsDto } from './dto/query-students.dto';
 export class StudentsService {
   constructor(
     private readonly prisma: PrismaService,
+    private readonly authService: AuthService,
   ) {}
 
   // Obtiene la fecha actual usando la zona horaria de Sonora.
@@ -116,6 +118,12 @@ export class StudentsService {
         },
       );
 
+      // Genera el token temporal después de crear el registro.
+      const paymentAccess =
+        await this.authService.createRegistrationPaymentToken(
+          result.user.id,
+        );
+
       return {
         message:
           'Registro realizado correctamente. Tu cuenta está pendiente de aprobación.',
@@ -132,6 +140,7 @@ export class StudentsService {
             status: result.obligation.status,
             description: result.obligation.description,
           },
+          paymentAccess,
         },
       };
     } catch (error) {

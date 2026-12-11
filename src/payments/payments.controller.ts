@@ -21,9 +21,9 @@ import { RolesGuard } from '../auth/guards/roles/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 
 import { PaymentsService } from './payments.service';
-import { SimulateOnlinePaymentDto } from './dto/simulate-online-payment.dto';
 import { CreateManualPaymentDto } from './dto/create-manual-payment.dto';
 import { VerifyPaymentDto } from './dto/verify-payment.dto';
+import { RegistrationPaymentGuard } from './guards/registration-payment.guard';
 
 @ApiTags('Pagos')
 @Controller('payments')
@@ -32,24 +32,43 @@ export class PaymentsController {
     private readonly paymentsService: PaymentsService,
   ) {}
 
-  // Simular pago en línea
-  @Post('simulate-online')
+  // Crear checkout de inscripción mediante MockPay.
+  @Post('mockpay/checkout')
+  @UseGuards(RegistrationPaymentGuard)
+  @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Simular pago en línea de inscripción',
+    summary: 'Crear checkout de inscripción con MockPay',
     description:
-      'Simula un pago académico. No procesa tarjetas ni dinero real.',
+      'Genera una transacción externa para pagar la obligación de inscripción pendiente del estudiante.',
   })
   @ApiResponse({
     status: 201,
-    description: 'Pago simulado procesado correctamente.',
+    description: 'Checkout creado correctamente.',
   })
-  simulateOnlinePayment(
-    @Body() dto: SimulateOnlinePaymentDto,
+  @ApiResponse({
+    status: 401,
+    description: 'Token de pago de inscripción inválido o vencido.',
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'Ya existe un pago pendiente para esta obligación.',
+  })
+  createMockPayCheckout(
+    @Req()
+    request: {
+      registrationPayment: {
+        userId: string;
+        studentId: string;
+        obligationId: string;
+      };
+    },
   ) {
-    return this.paymentsService.simulateOnlinePayment(dto);
+    return this.paymentsService.createMockPayCheckout(
+      request.registrationPayment.obligationId,
+    );
   }
 
-  // Registrar pago manual
+  // Registrar pago manual.
   @Post('manual')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'RECEPTIONIST')
@@ -69,7 +88,8 @@ export class PaymentsController {
   })
   @ApiResponse({
     status: 403,
-    description: 'Solo ADMIN o RECEPTIONIST pueden registrar pagos.',
+    description:
+      'Solo ADMIN o RECEPTIONIST pueden registrar pagos.',
   })
   createManualPayment(
     @Body() dto: CreateManualPaymentDto,
@@ -77,15 +97,15 @@ export class PaymentsController {
     return this.paymentsService.createManualPayment(dto);
   }
 
-  // Aprobar o rechazar pago
+  // Aprobar o rechazar pago manual.
   @Patch(':id/verify')
   @UseGuards(JwtAuthGuard, RolesGuard)
   @Roles('ADMIN', 'RECEPTIONIST')
   @ApiBearerAuth()
   @ApiOperation({
-    summary: 'Aprobar o rechazar un pago',
+    summary: 'Aprobar o rechazar un pago manual',
     description:
-      'Registra quién verificó el pago y cuándo. Si se aprueba, liquida la obligación.',
+      'Solo permite verificar pagos en efectivo o transferencia.',
   })
   @ApiResponse({
     status: 200,
@@ -97,7 +117,8 @@ export class PaymentsController {
   })
   @ApiResponse({
     status: 403,
-    description: 'No tienes permisos para verificar pagos.',
+    description:
+      'No tienes permisos para verificar pagos.',
   })
   @ApiResponse({
     status: 404,
@@ -105,7 +126,8 @@ export class PaymentsController {
   })
   @ApiResponse({
     status: 409,
-    description: 'El pago ya fue procesado.',
+    description:
+      'El pago ya fue procesado o no admite verificación manual.',
   })
   verifyPayment(
     @Param('id') id: string,
