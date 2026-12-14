@@ -1,17 +1,25 @@
-
+// Carga variables de entorno desde el archivo .env
 import 'dotenv/config';
+// Librería para hashear contraseñas (bcrypt con 12 rounds)
 import * as bcrypt from 'bcrypt';
+// Adaptador de Prisma para PostgreSQL (nuevo driver-based client)
 import { PrismaPg } from '@prisma/adapter-pg';
+// Cliente Prisma generado en la ruta especificada en schema.prisma
 import { PrismaClient } from '../src/generated/prisma/client';
 
 async function main() {
+  // === LECTURA DE VARIABLES DE ENTORNO ===
+  // URL de conexión a la base de datos
   const databaseUrl = process.env.DATABASE_URL;
+  // Credenciales del administrador (se inyectan por .env, no se hardcodean)
   const adminEmail = process.env.ADMIN_EMAIL;
   const adminPassword = process.env.ADMIN_PASSWORD;
   const adminFirstName = process.env.ADMIN_FIRST_NAME;
   const adminLastName = process.env.ADMIN_LAST_NAME;
+  // Contraseña compartida para los usuarios demo (recepcionista, docente, estudiante)
   const demoPassword = process.env.DEMO_PASSWORD;
 
+  // Validación: si falta alguna variable crítica, aborta con mensaje claro
   if (
     !databaseUrl ||
     !adminEmail ||
@@ -25,14 +33,17 @@ async function main() {
     );
   }
 
+  // Inicializa el adaptador de conexión y el cliente Prisma
   const adapter = new PrismaPg({ connectionString: databaseUrl });
   const prisma = new PrismaClient({ adapter });
 
   try {
+    // Hashea las contraseñas con cost factor 12 (equilibrio seguridad/rendimiento)
     const adminHash = await bcrypt.hash(adminPassword, 12);
     const demoHash = await bcrypt.hash(demoPassword, 12);
 
     // 1. ADMINISTRADOR
+    // Upsert: si ya existe por email no hace nada; si no, lo crea con rol ADMIN y estado ACTIVE
     const admin = await prisma.user.upsert({
       where: { email: adminEmail },
       update: {},
@@ -47,6 +58,7 @@ async function main() {
     });
 
     // 2. RECEPCIONISTA
+    // Usuario demo con rol RECEPTIONIST para probar la pasarela de pagos y gestión de inscripciones
     const receptionist = await prisma.user.upsert({
       where: { email: 'recepcion@sgaf.example.com' },
       update: {},
@@ -61,6 +73,7 @@ async function main() {
     });
 
     // 3. DOCENTE
+    // Primero crea el User base...
     const teacherUser = await prisma.user.upsert({
       where: { email: 'docente@sgaf.example.com' },
       update: {},
@@ -74,6 +87,7 @@ async function main() {
       },
     });
 
+    // ...luego su perfil académico (1:1 con User)
     const teacher = await prisma.teacher.upsert({
       where: { userId: teacherUser.id },
       update: {},
@@ -85,6 +99,7 @@ async function main() {
     });
 
     // 4. TUTOR
+    // El Tutor no tiene @unique en email, por eso se usa findFirst + create en vez de upsert
     let tutor = await prisma.tutor.findFirst({
       where: { email: 'tutor@sgaf.example.com' },
     });
@@ -101,6 +116,7 @@ async function main() {
     }
 
     // 5. ESTUDIANTE ACTIVO
+    // Usuario con rol STUDENT y estado ACTIVE (ya aprobado)
     const studentUser = await prisma.user.upsert({
       where: { email: 'estudiante@sgaf.example.com' },
       update: {},
@@ -115,6 +131,7 @@ async function main() {
       },
     });
 
+    // Perfil académico del estudiante, vinculado al tutor creado arriba
     const student = await prisma.student.upsert({
       where: { userId: studentUser.id },
       update: {},
@@ -126,6 +143,7 @@ async function main() {
     });
 
     // 6. SOLICITANTE PENDIENTE
+    // Estudiante en estado PENDING_APPROVAL para probar el flujo de aprobación por admin
     const pendingUser = await prisma.user.upsert({
       where: { email: 'pendiente@sgaf.example.com' },
       update: {},
@@ -140,6 +158,7 @@ async function main() {
       },
     });
 
+    // Su perfil académico también se crea (aunque aún no está aprobado)
     await prisma.student.upsert({
       where: { userId: pendingUser.id },
       update: {},
@@ -151,6 +170,7 @@ async function main() {
     });
 
     // 7. PERIODO ACADÉMICO
+    // AcademicPeriod no tiene campo @unique, por eso findFirst + create
     let period = await prisma.academicPeriod.findFirst({
       where: { name: 'Periodo Demo 2026-2027' },
     });
@@ -167,6 +187,7 @@ async function main() {
     }
 
     // 8. MATERIAS
+    // Upsert por code (único en el schema)
     const subject1 = await prisma.subject.upsert({
       where: { code: 'MAT-DEMO-01' },
       update: {},
@@ -194,6 +215,7 @@ async function main() {
     });
 
     // 9. GRUPOS
+    // Group no tiene campo único simple, se busca por combinación de nombre + materia + periodo
     let group1 = await prisma.group.findFirst({
       where: {
         name: 'MAT-101 Demo',
@@ -235,6 +257,7 @@ async function main() {
     }
 
     // 10. HORARIOS
+    // Un horario por grupo: lunes para MAT, martes para PROG
     const schedules = [
       {
         groupId: group1.id,
@@ -250,6 +273,7 @@ async function main() {
       },
     ];
 
+    // Se iteran y se crean solo si no existen (Schedule no tiene campo único)
     for (const schedule of schedules) {
       const existing = await prisma.schedule.findFirst({
         where: schedule,
@@ -261,6 +285,8 @@ async function main() {
     }
 
     // 11. INSCRIPCIONES
+    // El estudiante demo se inscribe a ambos grupos
+    // Se usa el compuesto único studentId_groupId como criterio de upsert
     const enrollment1 = await prisma.enrollment.upsert({
       where: {
         studentId_groupId: {
@@ -292,6 +318,8 @@ async function main() {
     });
 
     // 12. OBLIGACIÓN DE INSCRIPCIÓN
+    // Genera la deuda por inscripción al primer grupo (se cobra una vez)
+    // Se busca por enrollmentId + category para evitar duplicados
     let enrollmentObligation = await prisma.obligation.findFirst({
       where: {
         enrollmentId: enrollment1.id,
@@ -314,6 +342,7 @@ async function main() {
     }
 
     // 13. ACTIVIDAD
+    // Crea una tarea demo en el grupo de Matemáticas para probar el flujo de entregas
     const assignment = await prisma.assignment.findFirst({
       where: {
         groupId: group1.id,
@@ -333,6 +362,7 @@ async function main() {
       });
     }
 
+    // Resumen en consola con las credenciales y datos creados
     console.log('======================================');
     console.log('SEED SGAF COMPLETADO');
     console.log('======================================');
@@ -345,11 +375,13 @@ async function main() {
     console.log('Grupos:', group1.name, 'y', group2.name);
     console.log('======================================');
   } finally {
+    // Cierra la conexión con la BD sin importar si hubo error
     await prisma.$disconnect();
   }
 }
 
+// Punto de entrada: si algo falla, imprime el error y sale con código 1
 main().catch((error) => {
   console.error('Error al ejecutar el seed:', error);
   process.exit(1);
-});
+});   

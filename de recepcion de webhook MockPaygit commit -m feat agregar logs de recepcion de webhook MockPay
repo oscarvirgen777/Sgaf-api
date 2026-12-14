@@ -1,0 +1,50 @@
+[1mdiff --git a/src/payments/webhooks.controller.ts b/src/payments/webhooks.controller.ts[m
+[1mindex f0cb4f1..6fe1266 100644[m
+[1m--- a/src/payments/webhooks.controller.ts[m
+[1m+++ b/src/payments/webhooks.controller.ts[m
+[36m@@ -3,6 +3,7 @@[m [mimport {[m
+   Body,[m
+   Controller,[m
+   HttpCode,[m
+[32m+[m[32m  Logger,[m
+   Post,[m
+ } from '@nestjs/common';[m
+ [m
+[36m@@ -18,6 +19,8 @@[m [mimport { MockPayWebhookDto } from './dto/mockpay-webhook.dto';[m
+ @ApiTags('Webhooks')[m
+ @Controller('webhooks')[m
+ export class WebhooksController {[m
+[32m+[m[32m  private readonly logger = new Logger(WebhooksController.name);[m
+[32m+[m
+   constructor([m
+     private readonly paymentsService: PaymentsService,[m
+   ) {}[m
+[36m@@ -44,6 +47,27 @@[m [mexport class WebhooksController {[m
+   async receiveMockPayWebhook([m
+     @Body() payload: MockPayWebhookDto,[m
+   ) {[m
+[31m-    return this.paymentsService.processMockPayWebhook(payload);[m
+[32m+[m[32m    this.logger.log([m
+[32m+[m[32m      `Notificación recibida: event=${payload.event}, status=${payload.status}`,[m
+[32m+[m[32m    );[m
+[32m+[m
+[32m+[m[32m    try {[m
+[32m+[m[32m      const result =[m
+[32m+[m[32m        await this.paymentsService.processMockPayWebhook(payload);[m
+[32m+[m
+[32m+[m[32m      this.logger.log([m
+[32m+[m[32m        `Notificación procesada correctamente: event=${payload.event}`,[m
+[32m+[m[32m      );[m
+[32m+[m
+[32m+[m[32m      return result;[m
+[32m+[m[32m    } catch (error) {[m
+[32m+[m[32m      this.logger.error([m
+[32m+[m[32m        `Error procesando notificación: ${[m
+[32m+[m[32m          error instanceof Error ? error.message : 'Error desconocido'[m
+[32m+[m[32m        }`,[m
+[32m+[m[32m      );[m
+[32m+[m
+[32m+[m[32m      throw error;[m
+[32m+[m[32m    }[m
+   }[m
+ }[m

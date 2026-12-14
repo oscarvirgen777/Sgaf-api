@@ -1,8 +1,12 @@
+// Configuración del generador: usa el nuevo prisma-client (v5+)
+// y lo genera en la carpeta ../src/generated/prisma para que NestJS lo importe
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
 }
 
+// Conecta a una base de datos PostgreSQL
+// (el URL se inyecta por variable de entorno DATABASE_URL)
 datasource db {
   provider = "postgresql"
 }
@@ -11,6 +15,7 @@ datasource db {
 // ENUMERACIONES
 // ==============================
 
+// Roles disponibles en el sistema (jerarquía de permisos)
 enum Role {
   ADMIN
   RECEPTIONIST
@@ -18,6 +23,8 @@ enum Role {
   STUDENT
 }
 
+// Estados posibles de un usuario; PENDING_APPROVAL es el estado inicial
+// hasta que un admin aprueba el registro
 enum UserStatus {
   PENDING_APPROVAL
   ACTIVE
@@ -26,6 +33,7 @@ enum UserStatus {
   INACTIVE
 }
 
+// Días de la semana para programación de horarios
 enum WeekDay {
   MONDAY
   TUESDAY
@@ -36,29 +44,37 @@ enum WeekDay {
   SUNDAY
 }
 
+// Estado de una inscripción: ACTIVE (vigente) o CANCELLED (anulada)
 enum EnrollmentStatus {
   ACTIVE
   CANCELLED
 }
 
+// Categoría de la obligación financiera:
+// ENROLLMENT = costo de inscripción al grupo
+// MONTHLY    = mensualidad recurrente
+// OTHER      = otros cargos (materiales, exámenes, etc.)
 enum ObligationCategory {
   ENROLLMENT
   MONTHLY
   OTHER
 }
 
+// Estado de una obligación: PENDING (pendiente), PAID (pagada), OVERDUE (vencida)
 enum ObligationStatus {
   PENDING
   PAID
   OVERDUE
 }
 
+// Método de pago aceptado por la pasarela
 enum PaymentMethod {
   CASH
   BANK_TRANSFER
   ONLINE
 }
 
+// Estado del pago: PENDING (en proceso), APPROVED (confirmado), REJECTED (rechazado)
 enum PaymentStatus {
   PENDING
   APPROVED
@@ -69,6 +85,8 @@ enum PaymentStatus {
 // USUARIOS Y PERFILES
 // ==============================
 
+// Modelo base de autenticación y perfil general.
+// Usa cuid() para IDs legibles y sin necesidad de secuencia en BD.
 model User {
   id                             String     @id @default(cuid())
   email                          String     @unique
@@ -76,20 +94,26 @@ model User {
   firstName                      String
   lastName                       String
   phone                          String?
+  // Motivo del suspendido administrativo (se llena solo si status = SUSPENDED_ADMINISTRATIVE)
   administrativeSuspensionReason String?
   role                           Role
+  // Por defecto un usuario nuevo queda en espera de aprobación
   status                         UserStatus @default(PENDING_APPROVAL)
   createdAt                      DateTime   @default(now())
   updatedAt                      DateTime   @updatedAt
 
+  // Relaciones opcionales: un User puede tener perfil de estudiante, profesor o ambos
   student          Student?
   teacher          Teacher?
+  // Paga la verificación de pagos (relación nombrada para evitar ambigüedad)
   paymentsVerified Payment[] @relation("PaymentVerifier")
 
+  // Índices para búsquedas frecuentes por rol y estado
   @@index([role])
   @@index([status])
 }
 
+// Tutor/guardián del estudiante (persona responsable legalmente)
 model Tutor {
   id        String   @id @default(cuid())
   firstName String
@@ -98,13 +122,16 @@ model Tutor {
   phone     String
   createdAt DateTime @default(now())
 
+  // Un tutor puede tener varios estudiantes a su cargo
   students Student[]
 }
 
+// Perfil académico del estudiante (1:1 con User)
 model Student {
   id             String   @id @default(cuid())
   userId         String   @unique
   tutorId        String
+  // Código de matrícula único, visible para el estudiante
   enrollmentCode String   @unique
   createdAt      DateTime @default(now())
 
@@ -115,10 +142,12 @@ model Student {
   submissions Submission[]
 }
 
+// Perfil académico del profesor (1:1 con User)
 model Teacher {
   id        String   @id @default(cuid())
   userId    String   @unique
   specialty String
+  // Fecha de contratación (solo fecha, sin hora)
   hireDate  DateTime @db.Date
   createdAt DateTime @default(now())
 
@@ -130,32 +159,39 @@ model Teacher {
 // ESTRUCTURA ACADÉMICA
 // ==============================
 
+// Periodo académico (ej. "Ciclo 2025-1", "Semestre 2026")
 model AcademicPeriod {
   id         String   @id @default(cuid())
   name       String
   startDate  DateTime @db.Date
   endDate    DateTime @db.Date
+  // Máximo de créditos que un estudiante puede inscribir en este periodo
   maxCredits Int
   createdAt  DateTime @default(now())
 
   groups Group[]
 
+  // Índice compuesto para consultas por rango de fechas
   @@index([startDate, endDate])
 }
 
+// Asignatura/materia con costos definidos
 model Subject {
   id             String   @id @default(cuid())
   code           String   @unique
   name           String
   description    String?
   credits        Int
+  // Costo de inscripción al grupo (se cobra una vez)
   enrollmentCost Decimal  @db.Decimal(10, 2)
+  // Costo mensual (se cobra cada mes mientras la inscripción esté activa)
   monthlyCost    Decimal  @db.Decimal(10, 2)
   createdAt      DateTime @default(now())
 
   groups Group[]
 }
 
+// Grupo: instancia concreta de una materia impartida por un profesor en un periodo
 model Group {
   id               String   @id @default(cuid())
   name             String
@@ -172,19 +208,23 @@ model Group {
   enrollments    Enrollment[]
   assignments    Assignment[]
 
+  // Índices para búsquedas por materia+periodo y por profesor
   @@index([subjectId, academicPeriodId])
   @@index([teacherId])
 }
 
+// Horario de un grupo (un registro por día/hora)
 model Schedule {
   id        String  @id @default(cuid())
   groupId   String
   day       WeekDay
+  // Se almacenan como String (ej. "08:00") para flexibilidad de formato
   startTime String
   endTime   String
 
   group Group @relation(fields: [groupId], references: [id])
 
+  // Índice para buscar horarios de un grupo en un día específico
   @@index([groupId, day])
 }
 
@@ -192,6 +232,7 @@ model Schedule {
 // INSCRIPCIONES
 // ==============================
 
+// Inscripción de un estudiante a un grupo
 model Enrollment {
   id        String           @id @default(cuid())
   studentId String
@@ -203,7 +244,9 @@ model Enrollment {
   group       Group        @relation(fields: [groupId], references: [id])
   obligations Obligation[]
 
+  // Un estudiante no puede inscribirse dos veces al mismo grupo
   @@unique([studentId, groupId])
+  // Índice para listar inscripciones activas de un grupo
   @@index([groupId, status])
 }
 
@@ -211,6 +254,7 @@ model Enrollment {
 // PLATAFORMA DE APRENDIZAJE
 // ==============================
 
+// Tarea/actividad asignada por el profesor a un grupo
 model Assignment {
   id           String   @id @default(cuid())
   groupId      String
@@ -222,21 +266,25 @@ model Assignment {
   group       Group        @relation(fields: [groupId], references: [id])
   submissions Submission[]
 
+  // Índice para listar tareas por grupo ordenadas por fecha límite
   @@index([groupId, dueDate])
 }
 
+// Entrega de un estudiante para una tarea (1:1 por estudiante-tarea)
 model Submission {
   id           String   @id @default(cuid())
   assignmentId String
   studentId    String
   content      String?
   fileUrl      String?
+  // Calificación asignada por el profesor (nullable hasta que se evalúe)
   grade        Decimal? @db.Decimal(5, 2)
   submittedAt  DateTime @default(now())
 
   assignment Assignment @relation(fields: [assignmentId], references: [id])
   student    Student    @relation(fields: [studentId], references: [id])
 
+  // Un estudiante solo puede entregar una vez por tarea
   @@unique([assignmentId, studentId])
   @@index([studentId])
 }
@@ -245,14 +293,17 @@ model Submission {
 // FINANZAS
 // ==============================
 
+// Deuda/obligación financiera de un estudiante
 model Obligation {
   id            String             @id @default(cuid())
   studentId     String
+  // Opcional: si la obligación está ligada a una inscripción específica
   enrollmentId  String?
   category      ObligationCategory
   description   String
   amount        Decimal            @db.Decimal(10, 2)
   dueDate       DateTime           @db.Date
+  // Período de facturación en formato YYYY-MM (ej. "2026-03")
   billingPeriod String?            @db.VarChar(7)
   status        ObligationStatus   @default(PENDING)
   createdAt     DateTime           @default(now())
@@ -261,19 +312,24 @@ model Obligation {
   enrollment Enrollment? @relation(fields: [enrollmentId], references: [id])
   payments   Payment[]
 
+  // No se puede generar dos obligaciones del mismo período para la misma inscripción
   @@unique([enrollmentId, billingPeriod])
+  // Índices para consultas frecuentes: deudas por estudiante y vencimientos
   @@index([studentId, status])
   @@index([dueDate, status])
   @@index([enrollmentId, billingPeriod])
 }
 
+// Registro de un pago contra una obligación
 model Payment {
   id           String        @id @default(cuid())
   obligationId String
   amount       Decimal       @db.Decimal(10, 2)
   method       PaymentMethod
   status       PaymentStatus @default(PENDING)
+  // Referencia de la pasarela o folio del pago en efectivo
   reference    String?
+  // Usuario (admin/recepcionista) que verificó el pago
   verifiedById String?
   verifiedAt   DateTime?
   createdAt    DateTime      @default(now())
@@ -281,6 +337,8 @@ model Payment {
   obligation Obligation @relation(fields: [obligationId], references: [id])
   verifiedBy User?      @relation("PaymentVerifier", fields: [verifiedById], references: [id])
 
+  // Índice para listar pagos de una obligación por estado
   @@index([obligationId, status])
+  // Índice para auditoría: quién verificó qué pagos
   @@index([verifiedById])
-}
+}   
