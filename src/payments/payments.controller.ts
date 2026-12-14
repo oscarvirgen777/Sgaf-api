@@ -1,7 +1,8 @@
 
 // Decoradores de NestJS para inyección de parámetros y enrutado HTTP:
-// - Body:      extrae el cuerpo JSON de la petición (validado por el DTO)
-// - Controller: define la ruta base de todos los endpoints de esta clase
+// - Body:      extrae el cuerpo JSON de la petición
+// - Controller: define la ruta base de todos los endpoints
+// - Get:       método HTTP GET
 // - Param:     extrae un valor de la URL
 // - Patch:     método HTTP PATCH
 // - Post:      método HTTP POST
@@ -10,6 +11,7 @@
 import {
   Body,
   Controller,
+  Get,
   Param,
   Patch,
   Post,
@@ -54,6 +56,58 @@ export class PaymentsController {
   constructor(
     private readonly paymentsService: PaymentsService,
   ) {}
+
+  // GET /payments/my-obligations
+  //
+  // Consulta las obligaciones financieras del estudiante autenticado.
+  //
+  // El ID del estudiante se obtiene mediante el usuario del JWT.
+  // No se recibe studentId desde el cliente.
+  //
+  // Devuelve:
+  // - Obligaciones financieras.
+  // - Historial de pagos.
+  // - URL de MockPay para pagos ONLINE pendientes.
+  @Get('my-obligations')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles('STUDENT')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary: 'Consultar mis obligaciones y pagos',
+    description:
+      'Devuelve las obligaciones financieras del estudiante autenticado, su historial de pagos y el enlace para continuar pagos de MockPay pendientes.',
+  })
+  @ApiResponse({
+    status: 200,
+    description:
+      'Estado de cuenta y obligaciones del estudiante.',
+  })
+  @ApiResponse({
+    status: 401,
+    description: 'Autenticación requerida.',
+  })
+  @ApiResponse({
+    status: 403,
+    description:
+      'Solo los estudiantes pueden consultar este endpoint.',
+  })
+  @ApiResponse({
+    status: 404,
+    description:
+      'No se encontró el perfil de estudiante.',
+  })
+  getMyObligations(
+    @Req()
+    request: {
+      user: {
+        id: string;
+      };
+    },
+  ) {
+    return this.paymentsService.getMyObligations(
+      request.user.id,
+    );
+  }
 
   // POST /payments/mockpay/checkout
   //
@@ -155,8 +209,6 @@ export class PaymentsController {
     description: 'MockPay no está disponible.',
   })
   createObligationMockPayCheckout(
-    // ID de la obligación financiera existente.
-    // No se recibe el monto porque el servicio lo obtiene de PostgreSQL.
     @Param('obligationId') obligationId: string,
     @Req()
     request: {

@@ -154,7 +154,7 @@ export class PaymentsService {
    * 4. Comprueba que no exista otro pago PENDING.
    * 5. Crea un Payment en la BD.
    * 6. Llama a la API de MockPay.
-   * 7. Guarda la referencia y devuelve la URL del checkout.
+   * 7. Guarda la referencia y la URL del checkout.
    *
    * El parámetro allowAnyCategory permite reutilizar este proceso
    * para obligaciones financieras de cualquier categoría.
@@ -364,7 +364,7 @@ export class PaymentsService {
           amount: Number(updatedPayment.amount),
           currency,
         },
-        checkoutUrl: providerData.checkout_url,
+        checkoutUrl: checkoutUrl.toString(),
       };
     } catch {
       await this.prisma.payment.update({
@@ -405,6 +405,102 @@ export class PaymentsService {
       true,
       requester,
     );
+  }
+
+  /**
+   * Consulta las obligaciones financieras del estudiante autenticado.
+   *
+   * Obtiene el perfil Student mediante el ID del usuario del JWT.
+   *
+   * Devuelve:
+   * - Obligaciones financieras.
+   * - Estado e importe de cada obligación.
+   * - Historial de pagos.
+   * - URL de MockPay para continuar pagos ONLINE pendientes.
+   *
+   * El estudiante nunca puede consultar obligaciones de otra persona,
+   * porque el ID del usuario se obtiene del token de autenticación.
+   *
+   * @param userId ID del usuario autenticado
+   */
+  async getMyObligations(userId: string) {
+    // Buscar el perfil del estudiante usando el ID del usuario autenticado.
+    const student = await this.prisma.student.findUnique({
+      where: {
+        userId,
+      },
+      select: {
+        id: true,
+        enrollmentCode: true,
+        obligations: {
+          orderBy: {
+            createdAt: 'desc',
+          },
+          select: {
+            id: true,
+            category: true,
+            description: true,
+            amount: true,
+            dueDate: true,
+            billingPeriod: true,
+            status: true,
+            createdAt: true,
+            payments: {
+              orderBy: {
+                createdAt: 'desc',
+              },
+              select: {
+                id: true,
+                amount: true,
+                method: true,
+                status: true,
+                reference: true,
+                checkoutUrl: true,
+                createdAt: true,
+                verifiedAt: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    // Si el usuario autenticado no tiene perfil de estudiante,
+    // no puede consultar un estado de cuenta de estudiante.
+    if (!student) {
+      throw new NotFoundException(
+        'No se encontró el perfil de estudiante del usuario autenticado.',
+      );
+    }
+
+    return {
+      message: 'Estado de cuenta consultado correctamente.',
+      student: {
+        id: student.id,
+        enrollmentCode: student.enrollmentCode,
+      },
+      obligations: student.obligations.map((obligation) => ({
+        ...obligation,
+
+        // Convertir Decimal de Prisma a number para la respuesta JSON.
+        amount: Number(obligation.amount),
+
+        payments: obligation.payments.map((payment) => ({
+          ...payment,
+
+          // Convertir el importe del pago a number.
+          amount: Number(payment.amount),
+
+          // Mostrar el enlace solamente cuando se trata de un pago
+          // ONLINE que todavía está pendiente.
+          checkoutUrl:
+            payment.method === 'ONLINE' &&
+            payment.status === 'PENDING'
+              ? payment.checkoutUrl
+              : null,
+        })),
+      })),
+    };
   }
 
   /**
