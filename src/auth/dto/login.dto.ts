@@ -1,72 +1,141 @@
-// Transform: decorador de class-transformer que modifica el valor ANTES de que
-// los validadores lo reciban. Es como un "preprocesador": toma el dato crudo
-// que envió el usuario, lo limpia, y luego lo pasa a la validación.
+// ============================================================
+// ARCHIVO: login.dto.ts
+// ============================================================
+// DTO para el endpoint de INICIO DE SESIÓN (login).
 //
-// Ejemplo práctico: si el usuario escribe "  Admin@Ejemplo.COM  " con espacios
-// y mayúsculas, este Transform lo convierte a "admin@ejemplo.com" antes de
-// validar. Así la búsqueda en la BD siempre es consistente.
+// ¿Dónde se usa?
+//   POST /auth/login
+//   Body: { "email": "admin@sgaf.com", "password": "Admin12345" }
+//
+// Es el DTO MÁS SIMPLE del proyecto: solo 2 campos.
+// No tiene @Transform complejo, no tiene @ValidateIf,
+// no tiene campos opcionales. Es la "puerta de entrada"
+// de cualquier usuario a la API.
+//
+// Flujo:
+//   1. El cliente (frontend) envía email + password.
+//   2. ValidationPipe valida contra este DTO.
+//   3. AuthService compara el password con el hash en BD (bcrypt).
+//   4. Si coincide → genera un JWT y lo devuelve.
+//   5. Si no → 401 Unauthorized.
+
+// ============================================================
+// IMPORTS
+// ============================================================
+
+// @nestjs/swagger: documentación en Swagger UI.
+import { ApiProperty } from '@nestjs/swagger';
+
+// class-transformer:
+//   @Transform → normaliza el valor ANTES de validar.
+//   Aquí: quita espacios y convierte a minúsculas.
 import { Transform } from 'class-transformer';
-// Validadores de class-validator:
-// - IsEmail:    verifica que el string tenga formato de email válido (usuario@dominio.tld)
-// - IsNotEmpty: verifica que el string no esté vacío ("" o "   " fallan)
-// - IsString:   verifica que el valor sea de tipo texto (no un número, null, objeto, etc.)
-// - MaxLength:  limita la cantidad máxima de caracteres
-// - MinLength:  limita la cantidad mínima de caracteres
+
+// class-validator: validadores.
 import {
-  IsEmail,
-  IsNotEmpty,
-  IsString,
-  MaxLength,
-  MinLength,
+  IsEmail,     // Debe ser un email válido (contiene @ y dominio)
+  IsNotEmpty,  // No puede ser "" (vacío)
+  IsString,    // Debe ser un string
+  MaxLength,   // Longitud máxima
+  MinLength,   // Longitud mínima
 } from 'class-validator';
 
-// DTO (Data Transfer Object) para el endpoint de login (POST /auth/login).
-// Define qué campos debe tener el body JSON y qué reglas deben cumplir.
-// Si algún campo no pasa la validación, el ValidationPipe global de NestJS
-// responde 400 Bad Request automáticamente sin llegar al controller.
+// ============================================================
+// DTO: LoginDto
+// ============================================================
+// ⚠️ DIFERENCIA CLAVE con CreateUserDto:
+//
+//   CreateUserDto:
+//     @MaxLength(72)  → porque bcrypt truncaría a 72 bytes.
+//
+//   LoginDto:
+//     @MinLength(8)   → mínimo 8 (mismo requisito de creación).
+//     SIN @MaxLength  → ¿por qué?
+//
+//   Porque en LOGIN no vas a hashear la contraseña:
+//   solo la vas a COMPARAR con el hash guardado.
+//   bcrypt.compare(password, hash) funciona con cualquier
+//   longitud de entrada (internamente la hashea y compara).
+//
+//   Sin embargo, NO poner @MaxLength aquí es un pequeño
+//   riesgo: un atacante podría enviar una contraseña de
+//   10,000 caracteres para hacer bcrypt trabajar más
+//   (ataque de "resource exhaustion"). En la práctica,
+//   el @MinLength(8) + el hecho de que bcrypt es O(1)
+//   en tiempo (siempre 12 rounds) mitiga esto.
+//
+//   Si quisieras ser más estricto, podrías agregar
+//   @MaxLength(72) aquí también (consistencia con CreateUserDto).
 export class LoginDto {
-  // Email del usuario para iniciar sesión
+
+  // ------------------------------------------------------------
+  // email: "admin@sgaf.com"
+  // ------------------------------------------------------------
+  // Correo electrónico del usuario que intenta iniciar sesión.
   //
-  // El Transform hace dos cosas en cadena:
-  // 1. trim() → elimina espacios al inicio y fin ("  user@x.com " → "user@x.com")
-  // 2. toLowerCase() → convierte a minúsculas ("User@X.COM" → "user@x.com")
+  // @Transform: normaliza a minúsculas y quita espacios.
+  //   "  Admin@SGAF.COM  " → "admin@sgaf.com"
   //
-  // ¿Por qué? Porque en la base de datos el email se guarda en minúsculas,
-  // y sin esta normalización "Admin@Ejemplo.com" no encontraría a "admin@ejemplo.com".
-  // Es una decisión de diseño: el email se trata como case-insensitive.
+  // ¿Por qué es CRÍTICO aquí?
+  //   Porque en la BD, el email se guardó normalizado
+  //   (en CreateUserDto y RegisterStudentDto también se
+  //   normaliza). Si aquí NO normalizaras, un usuario que
+  //   escribiera "Admin@SGAF.COM" no encontraría su cuenta
+  //   (la BD tiene "admin@sgaf.com").
   //
-  // El "typeof value === 'string' ? ... : value" es una guard clause:
-  // si por alguna razón el valor no es string (ej. el usuario envía un número),
-  // se deja pasar tal cual y @IsEmail() será el que lo rechace con error claro.
+  //   Es decir: el @Transform de login DEBE ser el mismo
+  //   que el de registro/creación. Si no coinciden →
+  //   "contraseña incorrecta" (aunque la contraseña sea correcta).
+  //
+  // @IsEmail(): valida formato (debe tener @ y dominio válido).
+  // @MaxLength(254): estándar RFC 5321 para emails.
+  @ApiProperty({
+    description: 'Correo electrónico del usuario.',
+    example: 'admin@sgaf.com',
+    maxLength: 254,
+  })
   @Transform(({ value }) =>
     typeof value === 'string'
-      ? value.trim().toLowerCase()
+      ? value.trim().toLowerCase()  // ← MISMA normalización que en el registro
       : value,
   )
-  // Verifica que tenga formato de email válido: algo@algo.algo
-  // Acepta: "usuario@dominio.com", "nombre.apellido@empresa.org.mx"
-  // Rechaza: "usuario@", "@dominio.com", "usuario dominio.com" (espacio)
   @IsEmail()
-  // 254 es el límite máximo de longitud para un email según el RFC 5321.
-  // Es un estándar de la industria, no un número arbitrario.
   @MaxLength(254)
   email: string;
 
-  // Contraseña del usuario
+  // ------------------------------------------------------------
+  // password: "Admin12345"
+  // ------------------------------------------------------------
+  // Contraseña del usuario.
   //
-  // Nota: a diferencia del email, NO se aplica Transform aquí.
-  // La contraseña es sensible a mayúsculas/minúsculas y espacios:
-  // "MiPass123 " (con espacio al final) es diferente a "MiPass123".
-  // Si se hiciera trim() aquí, un usuario que realmente tenga espacios
-  // en su contraseña no podría iniciar sesión.
+  // ⚠️ SEGURIDAD: este valor NUNCA se loguea, NUNCA se guarda,
+  //    NUNCA se devuelve en una respuesta. Solo se usa para
+  //    compararla con el hash en la BD (bcrypt.compare).
+  //
+  // @IsString(): debe ser texto (no un número, no un objeto).
+  // @IsNotEmpty(): no puede ser "" (evita peticiones vacías).
+  // @MinLength(8): mínimo 8 caracteres.
+  //
+  // ¿Por qué @MinLength(8) aquí y no en el service?
+  //   Porque es una regla de FORMATO de entrada, no de negocio.
+  //   Si el password tiene 3 caracteres, no tiene sentido
+  //   buscar en la BD: ya sabes que no va a coincidir con
+  //   ningún hash (todos se crearon con mínimo 8).
+  //   Rechazar en el DTO ahorra una query a la BD.
+  //
+  // ⚠️ NO se agrega @Transform aquí:
+  //   La contraseña NO se normaliza (no se hace trim, no se
+  //   cambia a minúsculas). " Password123 " ≠ "Password123".
+  //   Los espacios son parte de la contraseña.
+  //   Si el usuario la escribió con espacios, es su problema
+  //   (y el frontend debería evitarlo con input type="password").
+  @ApiProperty({
+    description: 'Contraseña del usuario. Debe tener al menos 8 caracteres.',
+    example: 'Admin12345',
+    minLength: 8,
+  })
   @IsString()
-  // No puede ser vacío: "" o "   " (solo espacios) son inválidos
   @IsNotEmpty()
-  // Mínimo 8 caracteres. Esto es una validación de formato en el DTO;
-  // la política real de contraseñas (mAYÚSCULAS, nÚMEROS, etc.)
-  // se aplica en el momento de registro, no en login.
-  // Aquí solo se verifica que el usuario no intente login con una
-  // contraseña obvia (1-2 caracteres) que probablemente sea un error.
   @MinLength(8)
   password: string;
 }   
