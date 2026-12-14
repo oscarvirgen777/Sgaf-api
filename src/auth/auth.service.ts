@@ -2,25 +2,42 @@
 import {
   Injectable,
   UnauthorizedException,
+  Inject,
+  forwardRef,
 } from '@nestjs/common';
+
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto } from './dto/login.dto';
 
+// Servicio de pagos utilizado para crear o recuperar
+// automáticamente los checkouts de obligaciones vencidas.
+import { PaymentsService } from '../payments/payments.service';
+
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
+
+    // forwardRef resuelve la dependencia circular entre
+    // AuthService y PaymentsService.
+    @Inject(forwardRef(() => PaymentsService))
+    private readonly paymentsService: PaymentsService,
   ) {}
 
   /**
-   * Consulta las obligaciones vencidas del estudiante y recupera
-   * las URLs de checkout que ya fueron generadas por MockPay.
+   * Consulta las obligaciones vencidas del estudiante.
    *
-   * No crea pagos nuevos ni genera enlaces ficticios.
+   * Para cada obligación:
+   * 1. Busca un checkout pendiente existente.
+   * 2. Si no existe un pago pendiente, solicita uno nuevo a MockPay.
+   * 3. Recupera la URL para incluirla en la respuesta 401.
+   *
+   * Este proceso se ejecuta después de validar las credenciales.
+   * El estudiante no necesita un JWT para generar su checkout.
    */
   private async getOverduePaymentDetails(userId: string) {
     const student = await this.prisma.student.findUnique({
@@ -36,45 +53,54 @@ export class AuthService {
             dueDate: 'asc',
           },
           select: {
+            id: true,
             description: true,
             amount: true,
             dueDate: true,
-            payments: {
-              where: {
-                status: 'PENDING',
-                method: 'ONLINE',
-              },
-              orderBy: {
-                createdAt: 'desc',
-              },
-              select: {
-                checkoutUrl: true,
-              },
-            },
           },
         },
       },
     });
 
+    // Si no tiene perfil o no existen obligaciones vencidas,
+    // no hay información de pago que devolver.
     if (!student || student.obligations.length === 0) {
       return null;
     }
 
-    const obligations = student.obligations.map((obligation) => {
-      // Recupera el primer checkout pendiente que tenga una URL guardada.
-      const paymentUrl =
-        obligation.payments.find(
-          (payment) => payment.checkoutUrl,
-        )?.checkoutUrl ?? null;
+    // Procesar las obligaciones y recuperar o generar sus checkouts.
+    const obligations = await Promise.all(
+      student.obligations.map(async (obligation) => {
+        let paymentUrl: string | null = null;
 
-      return {
-        description: obligation.description,
-        amount: Number(obligation.amount),
-        dueDate: obligation.dueDate,
-        paymentUrl,
-      };
-    });
+        try {
+          // Busca un checkout existente o genera uno nuevo.
+          paymentUrl =
+            await this.paymentsService.getOrCreateOverdueCheckout(
+              obligation.id,
+            );
+        } catch (error) {
+          // Si MockPay no está disponible o ocurre otro error,
+          // el login seguirá devolviendo el 401 de cuenta suspendida.
+          // No se inventa ni se devuelve una URL falsa.
+          console.error(
+            `[Auth] No se pudo obtener el checkout de la obligación ${obligation.id}:`,
+            error instanceof Error ? error.message : error,
+          );
 
+          paymentUrl = null;
+        }
+
+        return {
+          description: obligation.description,
+          amount: Number(obligation.amount),
+          dueDate: obligation.dueDate,
+          paymentUrl,
+        };
+      }),
+    );
+
+    // Calcular el total de las obligaciones vencidas.
     const totalOverdue = obligations.reduce(
       (total, obligation) => total + obligation.amount,
       0,
@@ -91,20 +117,24 @@ export class AuthService {
    * Verifica las credenciales y genera el JWT de acceso.
    */
   async login(dto: LoginDto) {
+    // Normalizar el correo electrónico.
     const email = dto.email.trim().toLowerCase();
 
+    // Buscar al usuario por correo.
     const user = await this.prisma.user.findUnique({
       where: {
         email,
       },
     });
 
+    // Si no existe el usuario, rechazar el inicio de sesión.
     if (!user) {
       throw new UnauthorizedException(
         'Correo o contraseña incorrectos.',
       );
     }
 
+    // Comparar la contraseña recibida con el hash almacenado.
     const passwordIsValid = await bcrypt.compare(
       dto.password,
       user.passwordHash,
@@ -116,7 +146,7 @@ export class AuthService {
       );
     }
 
-    // Verifica el estado de la cuenta después de validar
+    // Verificar el estado de la cuenta después de validar
     // correctamente las credenciales.
     if (user.status !== 'ACTIVE') {
       const messages: Record<string, string> = {
@@ -137,8 +167,8 @@ export class AuthService {
         messages[user.status] ??
         'Tu cuenta no tiene acceso al sistema.';
 
-      // Solamente las cuentas suspendidas por adeudos
-      // reciben información de sus obligaciones vencidas.
+      // Las cuentas suspendidas por adeudos reciben
+      // información de sus obligaciones vencidas.
       if (user.status === 'SUSPENDED_FOR_DEBT') {
         const paymentDetails =
           user.role === 'STUDENT'
@@ -153,6 +183,7 @@ export class AuthService {
         });
       }
 
+      // Los demás estados conservan su respuesta original.
       throw new UnauthorizedException(message);
     }
 

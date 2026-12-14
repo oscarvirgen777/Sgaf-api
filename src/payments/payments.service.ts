@@ -8,6 +8,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -229,10 +230,6 @@ export class PaymentsService {
         }
 
         // Un estudiante solamente puede pagar sus propias obligaciones.
-        // ADMIN y RECEPTIONIST conservan el acceso administrativo.
-        //
-        // La comparación se realiza con el ID del usuario autenticado
-        // y el userId relacionado con el estudiante de la obligación.
         if (
           requester?.role === 'STUDENT' &&
           obligation.student.userId !== requester.id
@@ -243,8 +240,7 @@ export class PaymentsService {
         }
 
         // El checkout de registro solo permite ENROLLMENT.
-        // El checkout de obligaciones existentes permite cualquier categoría:
-        // ENROLLMENT, MONTHLY u OTHER.
+        // El checkout de obligaciones existentes permite cualquier categoría.
         if (
           !allowAnyCategory &&
           obligation.category !== 'ENROLLMENT'
@@ -367,6 +363,8 @@ export class PaymentsService {
         checkoutUrl: checkoutUrl.toString(),
       };
     } catch {
+      // Si MockPay falla, el pago creado queda REJECTED
+      // para permitir un nuevo intento posteriormente.
       await this.prisma.payment.update({
         where: { id: payment.id },
         data: {
@@ -390,11 +388,6 @@ export class PaymentsService {
    *
    * ADMIN y RECEPTIONIST pueden generar checkouts de cualquier estudiante.
    * STUDENT solamente puede generar checkouts de sus propias obligaciones.
-   *
-   * Reutiliza toda la integración existente con MockPay.
-   *
-   * @param obligationId ID de la obligación financiera
-   * @param requester Usuario autenticado que solicita el checkout
    */
   async createObligationMockPayCheckout(
     obligationId: string,
@@ -408,6 +401,95 @@ export class PaymentsService {
   }
 
   /**
+   * Obtiene o genera automáticamente un checkout para una obligación vencida.
+   *
+   * Se utiliza desde AuthService cuando un estudiante suspendido
+   * intenta iniciar sesión.
+   *
+   * No es un endpoint HTTP y no requiere JWT.
+   *
+   * Comportamiento:
+   * 1. Comprueba que la obligación exista y esté OVERDUE.
+   * 2. Busca un pago PENDING existente.
+   * 3. Si tiene un checkout ONLINE con URL, reutiliza la URL.
+   * 4. Si no existe pago pendiente, genera un checkout con MockPay.
+   * 5. Si otra solicitud creó el pago mientras tanto, lo consulta.
+   */
+  async getOrCreateOverdueCheckout(
+    obligationId: string,
+  ): Promise<string | null> {
+    const obligation = await this.prisma.obligation.findUnique({
+      where: {
+        id: obligationId,
+      },
+      select: {
+        id: true,
+        status: true,
+      },
+    });
+
+    if (!obligation || obligation.status !== 'OVERDUE') {
+      return null;
+    }
+
+    // Buscar un pago pendiente existente.
+    const existingPayment = await this.prisma.payment.findFirst({
+      where: {
+        obligationId,
+        status: 'PENDING',
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+      select: {
+        method: true,
+        checkoutUrl: true,
+      },
+    });
+
+    // Si existe un pago pendiente, no crear otro.
+    if (existingPayment) {
+      return existingPayment.method === 'ONLINE'
+        ? existingPayment.checkoutUrl
+        : null;
+    }
+
+    try {
+      // Crear automáticamente el checkout utilizando
+      // la integración existente con MockPay.
+      const result = await this.createMockPayCheckout(
+        obligationId,
+        true,
+      );
+
+      return result.checkoutUrl;
+    } catch (error) {
+      // Si otra solicitud creó un pago al mismo tiempo,
+      // createMockPayCheckout puede devolver ConflictException.
+      if (!(error instanceof ConflictException)) {
+        throw error;
+      }
+
+      // Volver a consultar el pago que pudo crear el otro proceso.
+      const payment = await this.prisma.payment.findFirst({
+        where: {
+          obligationId,
+          status: 'PENDING',
+          method: 'ONLINE',
+        },
+        orderBy: {
+          createdAt: 'desc',
+        },
+        select: {
+          checkoutUrl: true,
+        },
+      });
+
+      return payment?.checkoutUrl ?? null;
+    }
+  }
+
+  /**
    * Consulta las obligaciones financieras del estudiante autenticado.
    *
    * Obtiene el perfil Student mediante el ID del usuario del JWT.
@@ -417,14 +499,8 @@ export class PaymentsService {
    * - Estado e importe de cada obligación.
    * - Historial de pagos.
    * - URL de MockPay para continuar pagos ONLINE pendientes.
-   *
-   * El estudiante nunca puede consultar obligaciones de otra persona,
-   * porque el ID del usuario se obtiene del token de autenticación.
-   *
-   * @param userId ID del usuario autenticado
    */
   async getMyObligations(userId: string) {
-    // Buscar el perfil del estudiante usando el ID del usuario autenticado.
     const student = await this.prisma.student.findUnique({
       where: {
         userId,
@@ -465,8 +541,6 @@ export class PaymentsService {
       },
     });
 
-    // Si el usuario autenticado no tiene perfil de estudiante,
-    // no puede consultar un estado de cuenta de estudiante.
     if (!student) {
       throw new NotFoundException(
         'No se encontró el perfil de estudiante del usuario autenticado.',
@@ -481,18 +555,12 @@ export class PaymentsService {
       },
       obligations: student.obligations.map((obligation) => ({
         ...obligation,
-
-        // Convertir Decimal de Prisma a number para la respuesta JSON.
         amount: Number(obligation.amount),
 
         payments: obligation.payments.map((payment) => ({
           ...payment,
-
-          // Convertir el importe del pago a number.
           amount: Number(payment.amount),
 
-          // Mostrar el enlace solamente cuando se trata de un pago
-          // ONLINE que todavía está pendiente.
           checkoutUrl:
             payment.method === 'ONLINE' &&
             payment.status === 'PENDING'
@@ -508,8 +576,6 @@ export class PaymentsService {
    *
    * Consulta a MockPay el estado real de una transacción
    * y actualiza la BD según lo que la pasarela reporte.
-   *
-   * @param paymentId ID del Payment en la BD
    */
   async reconcileMockPayPayment(paymentId: string) {
     const apiUrl =
