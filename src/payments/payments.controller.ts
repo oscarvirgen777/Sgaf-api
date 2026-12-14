@@ -101,18 +101,18 @@ export class PaymentsController {
   // Crea un checkout de MockPay para una obligación financiera
   // que ya fue registrada previamente en el sistema.
   //
-  // A diferencia del checkout de registro, este endpoint permite:
-  // - ENROLLMENT: obligaciones de inscripción
-  // - MONTHLY: obligaciones de mensualidad
-  // - OTHER: otras obligaciones financieras
+  // Permite:
+  // - ADMIN: cualquier obligación.
+  // - RECEPTIONIST: cualquier obligación.
+  // - STUDENT: únicamente sus propias obligaciones.
   //
   // FLUJO:
-  // 1. ADMIN o RECEPTIONIST inicia sesión normalmente.
+  // 1. El usuario inicia sesión normalmente.
   // 2. Obtiene el ID de una obligación financiera existente.
   // 3. Envía el ID mediante la URL.
   // 4. JwtAuthGuard valida el JWT.
   // 5. RolesGuard comprueba que tenga un rol autorizado.
-  // 6. PaymentsService verifica la obligación y su estado.
+  // 6. PaymentsService verifica la propiedad de la obligación si es STUDENT.
   // 7. Se crea el Payment y se solicita el checkout a MockPay.
   // 8. Se devuelve checkoutUrl para continuar con el pago.
   //
@@ -121,12 +121,12 @@ export class PaymentsController {
   // Se obtiene directamente de la obligación almacenada en PostgreSQL.
   @Post('obligations/:obligationId/checkout')
   @UseGuards(JwtAuthGuard, RolesGuard)
-  @Roles('ADMIN', 'RECEPTIONIST')
+  @Roles('ADMIN', 'RECEPTIONIST', 'STUDENT')
   @ApiBearerAuth()
   @ApiOperation({
     summary: 'Crear checkout para una obligación financiera',
     description:
-      'Genera un checkout de MockPay para una obligación existente. Permite las categorías ENROLLMENT, MONTHLY y OTHER. El monto se obtiene directamente de la base de datos.',
+      'Genera un checkout de MockPay para una obligación existente. Los estudiantes solo pueden pagar sus propias obligaciones.',
   })
   @ApiResponse({
     status: 201,
@@ -139,7 +139,7 @@ export class PaymentsController {
   @ApiResponse({
     status: 403,
     description:
-      'Solo ADMIN o RECEPTIONIST pueden generar este checkout.',
+      'El estudiante no puede generar checkouts para obligaciones de otros estudiantes.',
   })
   @ApiResponse({
     status: 404,
@@ -158,9 +158,17 @@ export class PaymentsController {
     // ID de la obligación financiera existente.
     // No se recibe el monto porque el servicio lo obtiene de PostgreSQL.
     @Param('obligationId') obligationId: string,
+    @Req()
+    request: {
+      user: {
+        id: string;
+        role: string;
+      };
+    },
   ) {
     return this.paymentsService.createObligationMockPayCheckout(
       obligationId,
+      request.user,
     );
   }
 

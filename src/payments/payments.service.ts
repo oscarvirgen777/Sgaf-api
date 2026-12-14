@@ -2,6 +2,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -29,6 +30,11 @@ interface MockPayTransactionResponse {
     order_id?: string;
   };
   merchantPublicKey: string;
+}
+
+interface CheckoutRequester {
+  id: string;
+  role: string;
 }
 
 @Injectable()
@@ -153,12 +159,17 @@ export class PaymentsService {
    * El parámetro allowAnyCategory permite reutilizar este proceso
    * para obligaciones financieras de cualquier categoría.
    *
+   * El parámetro requester permite comprobar que un estudiante
+   * solamente genere checkouts para sus propias obligaciones.
+   *
    * @param obligationId ID de la obligación a pagar
    * @param allowAnyCategory Permite categorías ENROLLMENT, MONTHLY y OTHER
+   * @param requester Usuario autenticado que solicita el checkout
    */
   async createMockPayCheckout(
     obligationId: string,
     allowAnyCategory = false,
+    requester?: CheckoutRequester,
   ) {
     // === LECTURA DE CONFIGURACIÓN ===
 
@@ -202,11 +213,32 @@ export class PaymentsService {
         const obligation =
           await tx.obligation.findUnique({
             where: { id: obligationId },
+            include: {
+              student: {
+                select: {
+                  userId: true,
+                },
+              },
+            },
           });
 
         if (!obligation) {
           throw new NotFoundException(
             'No se encontró la obligación financiera.',
+          );
+        }
+
+        // Un estudiante solamente puede pagar sus propias obligaciones.
+        // ADMIN y RECEPTIONIST conservan el acceso administrativo.
+        //
+        // La comparación se realiza con el ID del usuario autenticado
+        // y el userId relacionado con el estudiante de la obligación.
+        if (
+          requester?.role === 'STUDENT' &&
+          obligation.student.userId !== requester.id
+        ) {
+          throw new ForbiddenException(
+            'No puedes generar un checkout para una obligación que no te pertenece.',
           );
         }
 
@@ -312,6 +344,7 @@ export class PaymentsService {
           where: { id: payment.id },
           data: {
             reference: providerData.id_transaccion,
+            checkoutUrl: checkoutUrl.toString(),
           },
           select: {
             id: true,
@@ -355,16 +388,22 @@ export class PaymentsService {
    * - MONTHLY
    * - OTHER
    *
+   * ADMIN y RECEPTIONIST pueden generar checkouts de cualquier estudiante.
+   * STUDENT solamente puede generar checkouts de sus propias obligaciones.
+   *
    * Reutiliza toda la integración existente con MockPay.
    *
    * @param obligationId ID de la obligación financiera
+   * @param requester Usuario autenticado que solicita el checkout
    */
   async createObligationMockPayCheckout(
     obligationId: string,
+    requester: CheckoutRequester,
   ) {
     return this.createMockPayCheckout(
       obligationId,
       true,
+      requester,
     );
   }
 

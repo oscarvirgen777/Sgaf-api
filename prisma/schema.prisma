@@ -333,7 +333,7 @@ model Payment {
   verifiedById String?
   verifiedAt   DateTime?
   createdAt    DateTime      @default(now())
-
+checkoutUrl String? 
   obligation Obligation @relation(fields: [obligationId], references: [id])
   verifiedBy User?      @relation("PaymentVerifier", fields: [verifiedById], references: [id])
 
